@@ -1,0 +1,7 @@
+[Unit]
+Description=Update Actual bot from GitHub
+
+[Service]
+Type=oneshot
+User=__USER__
+ExecStart=/bin/bash /opt/actual-bot/deploy/update.sh

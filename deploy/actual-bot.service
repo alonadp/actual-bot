@@ -1,0 +1,14 @@
+[Unit]
+Description=Actual bot (Telegram summaries)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=__USER__
+WorkingDirectory=/opt/actual-bot
+ExecStart=/opt/actual-bot/venv/bin/python -m app.main
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
