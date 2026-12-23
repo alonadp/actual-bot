@@ -1,0 +1,7 @@
+{
+  "$schema": "./node_modules/@tgcloud/cli/schema/tgcloud.json",
+  // Cron в UTC. Задача сама проверяет, наступило ли 9:00 по Киеву.
+  "schedules": {
+    "tick": { "task": "tick", "cron": "*/30 * * * *" }
+  }
+}

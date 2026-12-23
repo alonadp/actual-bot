@@ -1,0 +1,34 @@
+name: Deploy
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: deploy
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test
+      # Репозиторий — единственный источник кода, поэтому --force.
+      - run: npx tgcloud push --force
+      - run: npx tgcloud migrate --safe
+      - name: Настройки бота
+        env:
+          OWNER_ID: ${{ secrets.ADMIN_ID }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          args=$(node -e 'process.stdout.write(JSON.stringify({ownerId: process.env.OWNER_ID, anthropicKey: process.env.ANTHROPIC_API_KEY}))')
+          # Вывод скрыт: tgcloud run печатает аргументы, а в них ключ.
+          npx tgcloud run tasks/setup "$args" > /dev/null 2>&1 || { echo "Не удалось сохранить настройки: проверь секреты ADMIN_ID и ANTHROPIC_API_KEY"; exit 1; }

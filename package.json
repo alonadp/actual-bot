@@ -1,0 +1,13 @@
+{
+  "name": "actual-bot",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --import ./test/register.js --test test/bot.test.js",
+    "deploy": "tgcloud push",
+    "status": "tgcloud status"
+  },
+  "devDependencies": {
+    "@tgcloud/cli": "0.3.0"
+  }
+}
