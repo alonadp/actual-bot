@@ -56,7 +56,8 @@ function parseBlock(block) {
 
   const views = block.match(/tgme_widget_message_views">([^<]+)</);
   let reactions = 0;
-  for (const r of block.matchAll(/<span class="tgme_reaction[^"]*"[^>]*>([\s\S]*?)<\/span>/g)) {
+  // Платные реакции (tgme_reaction_paid) — это звёзды, а не люди, их не считаем.
+  for (const r of block.matchAll(/<span class="tgme_reaction"[^>]*>([\s\S]*?)<\/span>/g)) {
     reactions += count(r[1].replace(/<(i|tg-emoji)\b[\s\S]*?<\/\1>/g, '').replace(/<[^>]+>/g, ''));
   }
 

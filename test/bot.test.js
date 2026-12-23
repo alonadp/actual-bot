@@ -19,7 +19,7 @@ function post(id, date, text, views = '1.5K') {
   return `<div class="tgme_widget_message_wrap js-widget_message_wrap"><div class="tgme_widget_message js-widget_message" data-post="Demo/${id}">
 <div class="tgme_widget_message_text js-message_reply_text">цитата</div>
 <div class="tgme_widget_message_text js-message_text" dir="auto">${text}</div>
-<div class="tgme_widget_message_reactions"><span class="tgme_reaction"><i class="emoji" style="x"><b>👍</b></i>12</span><span class="tgme_reaction"><tg-emoji emoji-id="1">x</tg-emoji>1.1K</span></div>
+<div class="tgme_widget_message_reactions"><span class="tgme_reaction"><i class="emoji" style="x"><b>👍</b></i>12</span><span class="tgme_reaction"><tg-emoji emoji-id="1">x</tg-emoji>1.1K</span><span class="tgme_reaction tgme_reaction_paid"><i class="icon icon-telegram-stars"></i>2.08M</span></div>
 <span class="tgme_widget_message_views">${views}</span>
 <a class="tgme_widget_message_date"><time datetime="${new Date(date * 1000).toISOString()}" class="time">10:00</time></a></div></div>`;
 }
