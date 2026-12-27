@@ -17,16 +17,29 @@ SUMMARY_FORMAT = (
 )
 
 
+WRITER = (
+    "Ты пишешь посты за автора Telegram-канала. Образцы показывают его голос: "
+    "повтори длину, ритм, обращение к читателю, эмодзи и манеру заголовков. "
+    "Темы, факты и фразы из образцов не копируй. "
+    "Первая строка — короткий конкретный крючок. Абзацы по 1–3 строки. "
+    "В конце один понятный призыв к действию. "
+    "Без штампов: «в современном мире», «давайте разберёмся», «не секрет, что», "
+    "«подводя итог». Без хайпа и обещаний дохода. "
+    "Факты, цифры и ссылки бери только из задания автора, не выдумывай. "
+    "Только обычный текст без markdown. Верни только готовый пост."
+)
+
+
 class LLM:
     def __init__(self, api_key: str, model: str):
         self.client = AsyncAnthropic(api_key=api_key)
         self.model = model
 
-    async def _ask(self, prompt: str, max_tokens: int = 2000) -> str:
+    async def _ask(self, prompt: str, max_tokens: int = 2000, system: str = SYSTEM) -> str:
         r = await self.client.messages.create(
             model=self.model,
             max_tokens=max_tokens,
-            system=SYSTEM,
+            system=system,
             messages=[{"role": "user", "content": prompt}],
         )
         return "".join(b.text for b in r.content if b.type == "text").strip()
@@ -55,6 +68,14 @@ class LLM:
             + SUMMARY_FORMAT
             + "\n\nКонспекты:\n\n"
             + merged
+        )
+
+    async def post(self, channel: str, topic: str, samples: str) -> str:
+        return await self._ask(
+            f"Канал: {channel}\n\n=== ОБРАЗЦЫ ГОЛОСА ===\n{samples}\n\n"
+            f"=== ЗАДАНИЕ АВТОРА ===\n{topic}",
+            max_tokens=3000,
+            system=WRITER,
         )
 
     async def ideas(

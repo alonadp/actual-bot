@@ -126,3 +126,18 @@ async def build_ideas(ctx: Ctx, filt: str | None = None, focus: str | None = Non
         body = await ctx.llm.ideas(ch["title"], today, recent_txt, top_txt, focus)
         parts.append(f"━━ 💡 Идеи на завтра · {ch['title']} ━━\n{body}")
     return "\n\n".join(parts)
+
+
+async def build_post(ctx: Ctx, filt: str | None, topic: str) -> str:
+    chans = pick_channels(await ctx.db.channels(), filt)
+    if len(chans) != 1:
+        return "Укажи один канал: /post @канал тема и факты. Список: /channels"
+    ch = chans[0]
+    ts = int(time.time())
+    posts = await ctx.db.get_posts(ts - 90 * 86400, ts + 60, [ch["id"]])
+    posts = [p for p in posts if len(p["text"].strip()) >= 200]
+    if not posts:
+        return "Мало постов для образца. Сначала /sync"
+    top = sorted(posts, key=lambda p: p["views"], reverse=True)[:8]
+    samples = "\n\n---\n\n".join(p["text"].strip()[:1500] for p in top)
+    return await ctx.llm.post(ch["title"], topic, samples)

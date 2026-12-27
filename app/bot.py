@@ -12,7 +12,7 @@ from aiogram.types import (
 )
 
 from .periods import parse_period
-from .service import Ctx, build_ideas, build_summary, split_filter
+from .service import Ctx, build_ideas, build_post, build_summary, split_filter
 
 log = logging.getLogger("bot")
 
@@ -22,6 +22,7 @@ HELP = (
     "/summary [период] [@канал] — сводка. Периоды: today, вчера, 7d, 2w, 1m, "
     "или даты: 2026-12-01 2026-12-14\n"
     "/ideas [@канал] [пожелание] — что писать завтра\n"
+    "/post [@канал] тема и факты — готовый пост в твоём стиле\n"
     "/sync — подтянуть новые посты сейчас\n"
     "/channels — подключённые каналы\n\n"
     "Фильтр по каналу: @часть_названия или юзернейма."
@@ -139,6 +140,17 @@ def build_router(admin_ids: list[int]) -> Router:
     @router.message(Command("ideas"))
     async def ideas(m: Message, command: CommandObject, ctx: Ctx):
         await run_ideas(m, ctx, command.args)
+
+    @router.message(Command("post"))
+    async def post(m: Message, command: CommandObject, ctx: Ctx):
+        if not ctx.collector.ready:
+            await m.answer(NOT_READY)
+            return
+        filt, topic = split_filter(command.args)
+        if not topic:
+            await m.answer("Пример: /post @канал тема, факты и ссылка")
+            return
+        await _run(m, lambda: build_post(ctx, filt, topic), "⏳ Пишу пост…")
 
     @router.message(Command("sync"))
     async def sync(m: Message, ctx: Ctx):
