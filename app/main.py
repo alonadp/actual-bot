@@ -12,6 +12,7 @@ from .db import DB
 from .llm import LLM
 from .periods import parse_period
 from .service import Ctx, build_ideas, build_summary
+from .watch_bot import start_watch
 
 log = logging.getLogger("main")
 
@@ -67,11 +68,15 @@ async def main():
 
     bot = Bot(cfg.bot_token)
     dp = Dispatcher(ctx=ctx)
+    # раньше основного роутера: тот забирает себе любой текст без команды
+    watch = await start_watch(cfg, db, collector, bot, dp)
     dp.include_router(build_router(cfg.admin_ids))
     await bot.set_my_commands(
         [
             BotCommand(command="login", description="Подключить аккаунт"),
             BotCommand(command="summary", description="Сводка за период"),
+            BotCommand(command="who", description="Кто уже писал на тему"),
+            BotCommand(command="watch", description="Чужие каналы: список и состояние"),
             BotCommand(command="ideas", description="Идеи постов на завтра"),
             BotCommand(command="sync", description="Подтянуть новые посты"),
             BotCommand(command="channels", description="Подключённые каналы"),
@@ -94,6 +99,8 @@ async def main():
     try:
         await dp.start_polling(bot)
     finally:
+        if watch:
+            await watch.stop()
         for t in tasks:
             t.cancel()
         await collector.stop()
