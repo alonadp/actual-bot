@@ -37,3 +37,44 @@ Telegram-бот: собирает посты твоих каналов, дела
 - Бот отвечает только `ADMIN_IDS`.
 - Сессия аккаунта хранится в `data/session.txt` (права 600). Отозвать доступ можно в Telegram: Настройки → Устройства.
 - Репозиторий публичный, потому что в нём нет ни одного секрета; сервер скачивает его без ключей.
+
+## Claude (MCP-сервер)
+
+Отдельный сервис `actual-mcp`: Claude читает историю и статистику, проверяет дубли и готовит черновики.
+Публикует только бот по твоей кнопке (бот должен быть админом канала с правом постить).
+
+### Установка (один раз)
+
+1. A-запись домена (например `mcp.example.com`) на IP сервера. В Cloudflare — «серое облако» (DNS only).
+2. На сервере: `bash /opt/actual-bot/deploy/setup-mcp.sh mcp.example.com`
+
+Скрипт делает копию базы в `data/backups/`, ставит сервис и HTTPS (Nginx + Let's Encrypt;
+если 80/443 уже держит Caddy, добавляет сайт в него).
+
+### Подключение
+
+1. Claude → Settings → Connectors → Add custom connector → URL `https://mcp.example.com/mcp`
+   (поля Client ID / Secret пустые).
+2. В боте: `/mcp_connect` (окно 10 минут), затем в Claude нажать Connect.
+3. Сверить код на странице и в боте, выбрать «Чтение + черновики» или «Только чтение».
+
+Отозвать все доступы: `/mcp_revoke`.
+
+### Инструменты
+
+Чтение: `get_channels`, `get_posts`, `search_posts`, `check_duplicate`, `get_analytics`,
+`get_style`, `get_queue`, `get_sources`, `get_bot_status`.
+Запись: `create_draft`, `update_draft`, `send_for_approval`, `save_freebie`, `add_source`.
+
+Ограничения: только текстовые посты; 60 чтений и 10 записей в минуту; до 10 черновиков на подтверждении.
+Список каналов берётся из `CHANNELS` при установке (после изменения запусти скрипт ещё раз).
+
+Логи: `sudo journalctl -u actual-mcp -f`, журнал вызовов — таблица `audit` в `data/mcp/mcp.db`.
+
+### Откат
+
+1. `bash /opt/actual-bot/deploy/remove-mcp.sh`
+2. На GitHub нажать Revert у слитого PR (или `git revert`) — сервер обновится сам.
+
+База постов не менялась. Копии лежат в `data/backups/`; восстановление нужно только при повреждении:
+`sudo systemctl stop actual-bot actual-mcp`, скопировать нужную копию в `data/actual.db`, запустить бота.

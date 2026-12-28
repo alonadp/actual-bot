@@ -1,0 +1,27 @@
+[Unit]
+Description=Actual bot MCP server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=__USER__
+WorkingDirectory=/opt/actual-bot
+EnvironmentFile=/etc/actual-mcp.env
+ExecStart=/opt/actual-bot/venv/bin/python -m app.mcp_server
+Restart=always
+RestartSec=5
+MemoryMax=300M
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=/opt/actual-bot/data/mcp
+# секреты бота этому процессу не видны
+InaccessiblePaths=-/opt/actual-bot/.env -/opt/actual-bot/data/session.txt
+
+[Install]
+WantedBy=multi-user.target

@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 import aiosqlite
 
@@ -44,6 +45,14 @@ class DB:
         conn.row_factory = aiosqlite.Row
         await conn.executescript(SCHEMA)
         await conn.commit()
+        return cls(conn)
+
+    @classmethod
+    async def open_readonly(cls, path: str) -> "DB":
+        """Только чтение: для MCP-сервера, схему и данные не меняет."""
+        uri = Path(path).resolve().as_uri() + "?mode=ro"
+        conn = await aiosqlite.connect(uri, uri=True, timeout=15)
+        conn.row_factory = aiosqlite.Row
         return cls(conn)
 
     async def close(self):

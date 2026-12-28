@@ -5,11 +5,12 @@ from datetime import datetime, timedelta
 from aiogram import Bot, Dispatcher
 from aiogram.types import BotCommand
 
-from . import config
+from . import approvals, config
 from .bot import build_router, send_long
 from .collector import Collector
 from .db import DB
 from .llm import LLM
+from .mcp_store import Store, store_path
 from .periods import parse_period
 from .service import Ctx, build_ideas, build_summary
 
@@ -68,6 +69,13 @@ async def main():
     bot = Bot(cfg.bot_token)
     dp = Dispatcher(ctx=ctx)
     dp.include_router(build_router(cfg.admin_ids))
+    # Связка с MCP не должна ронять бота, если её хранилище недоступно.
+    store = None
+    try:
+        store = await Store.open(store_path(cfg.db_path))
+        dp.include_router(approvals.build_router(cfg.admin_ids, store))
+    except Exception:
+        log.exception("MCP-хранилище недоступно, работаю без него")
     await bot.set_my_commands(
         [
             BotCommand(command="login", description="Подключить аккаунт"),
@@ -75,6 +83,8 @@ async def main():
             BotCommand(command="ideas", description="Идеи постов на завтра"),
             BotCommand(command="sync", description="Подтянуть новые посты"),
             BotCommand(command="channels", description="Подключённые каналы"),
+            BotCommand(command="mcp_connect", description="Разрешить подключение Claude"),
+            BotCommand(command="mcp_revoke", description="Отозвать доступы Claude"),
         ]
     )
 
@@ -91,6 +101,8 @@ async def main():
         asyncio.create_task(periodic_sync(ctx)),
         asyncio.create_task(daily_digest(ctx, bot)),
     ]
+    if store:
+        tasks.append(asyncio.create_task(approvals.watch(ctx, bot, store)))
     try:
         await dp.start_polling(bot)
     finally:
@@ -98,6 +110,8 @@ async def main():
             t.cancel()
         await collector.stop()
         await db.close()
+        if store:
+            await store.close()
 
 
 if __name__ == "__main__":
