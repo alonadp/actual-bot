@@ -16,7 +16,7 @@ import re
 import time
 from datetime import datetime
 
-from telethon import TelegramClient, events, utils
+from telethon import TelegramClient, errors, events, utils
 from telethon.errors import (
     AuthKeyError,
     ChannelInvalidError,
@@ -41,6 +41,11 @@ from .watch_match import Match, Query, covers, find, fingerprint, search_words
 from .watch_store import WatchStore
 
 log = logging.getLogger("watch")
+
+# Новые ошибки есть не во всех версиях Telethon, поэтому берём их по имени
+FLOOD = (FloodWaitError, getattr(errors, "FloodPremiumWaitError", FloodWaitError))
+FROZEN = getattr(errors, "FrozenMethodInvalidError", AuthKeyError)
+FATAL = (UnauthorizedError, AuthKeyError, FROZEN)
 
 STEP = 5                 # пауза между запросами, секунд
 POLL = 120               # опрос канала без подписки
@@ -83,12 +88,53 @@ def post_link(ch: dict, msg_id: int) -> str:
     return f"https://t.me/{ch['username']}/{msg_id}" if ch["username"] else f"https://t.me/c/{ch['tg_id']}/{msg_id}"
 
 
-def _post_urls(m) -> list[str]:
-    """Ссылки, спрятанные в тексте и кнопках."""
+def _rich(node, urls: list[str]) -> str:
+    """Текст «богатого» поста: он приходит деревом блоков, обычное поле текста в нём может быть пустым."""
+    if isinstance(node, list):
+        return "\n".join(filter(None, (_rich(x, urls) for x in node)))
+    if not isinstance(node, dict):
+        return ""
+    if isinstance(node.get("url"), str):
+        urls.append(node["url"])
+    if node.get("_") == "TextConcat":  # куски одной строки: «Infer» + жирное «aft»
+        return "".join(_rich(x, urls) for x in node["texts"])
+    out = []
+    for key, val in node.items():
+        if isinstance(val, str):
+            if key in ("text", "title", "description"):
+                out.append(val)
+        else:
+            out.append(_rich(val, urls))
+    return "\n".join(filter(None, out))
+
+
+def post_content(m) -> tuple[str, list[str]]:
+    """(текст поста, ссылки, спрятанные в тексте и кнопках)."""
     urls = [e.url for e in (m.entities or []) if getattr(e, "url", None)]
     for row in getattr(m.reply_markup, "rows", None) or []:
-        urls += [b.url for b in row.buttons if getattr(b, "url", None)]
-    return urls
+        for b in row.buttons:
+            # в новых версиях Telethon адрес лежит в b.type, в старых прямо в кнопке
+            url = getattr(b, "url", None) or getattr(getattr(b, "type", None), "url", None)
+            if url:
+                urls.append(url)
+    text = m.message or ""
+    if rich := getattr(m, "rich_message", None):
+        body = _rich(rich.to_dict()["blocks"], urls)
+        text = text if len(text) > len(body) else body
+    return text.strip(), urls
+
+
+def _username(ent) -> str | None:
+    """У канала с несколькими именами основное поле бывает пустым."""
+    more = [u.username for u in getattr(ent, "usernames", None) or [] if getattr(u, "active", False)]
+    return getattr(ent, "username", None) or (more[0] if more else None)
+
+
+def _join_chats(result) -> list | None:
+    """Ответ на подписку в старых и новых версиях Telethon. None — нужно подтверждение человеком."""
+    if hasattr(result, "query_id"):  # канал просит пройти проверку в мини-приложении
+        return None
+    return list(getattr(getattr(result, "updates", result), "chats", None) or [])
 
 
 class Watcher:
@@ -145,7 +191,7 @@ class Watcher:
         try:
             await self.client.connect()
             alive = await self.client.is_user_authorized()
-        except (UnauthorizedError, AuthKeyError):
+        except FATAL:
             alive = False
         except Exception:
             self.client = None  # нет связи: цикл попробует ещё раз
@@ -267,7 +313,7 @@ class Watcher:
         for m in messages:
             if getattr(m, "action", None) is not None:
                 continue
-            terms, links = fingerprint(m.message or "", _post_urls(m))
+            terms, links = fingerprint(*post_content(m))
             # пустой отпечаток нужен только правке: вдруг из поста убрали текст
             if terms or links or getattr(m, "edit_date", None):
                 rows.append((tg_id, m.id, int(m.date.timestamp()), seen_at, terms, links))
@@ -302,11 +348,11 @@ class Watcher:
                 if not self.client.is_connected():
                     await self.client.connect()
                 return await self._act(now)
-            except FloodWaitError as e:
+            except FLOOD as e:
                 await self._pause(e.seconds)
                 return "pause"
-            except (UnauthorizedError, AuthKeyError) as e:
-                await self._lost(type(e).__name__)
+            except FATAL as e:
+                await self._lost("Telegram заморозил его" if type(e) is FROZEN else type(e).__name__)
                 return "lost"
 
     async def _act(self, now: int) -> str | None:
@@ -318,13 +364,13 @@ class Watcher:
         if now >= int(await self.store.get("next_open", "0")) and (ch := await self.store.next_new(now)):
             try:
                 await self._open(ch, now)
-            except FloodWaitError as e:
+            except FLOOD as e:
                 await self._postpone("next_open", e.seconds)
             return "open"
         if await self._can_join(now) and (ch := await self.store.next_join()):
             try:
                 await self._join(ch)
-            except FloodWaitError as e:
+            except FLOOD as e:
                 await self._postpone("next_join", e.seconds)
             return "join"
         if ch := await self.store.next_poll(now, POLL, POLL_LIVE):
@@ -369,13 +415,19 @@ class Watcher:
                     if getattr(invite, "megagroup", False) or not getattr(invite, "broadcast", True):
                         await self._bad(ch, "это чат, а не канал", 365 * DAY)
                         return
+                    if getattr(invite, "subscription_pricing", None):
+                        await self._bad(ch, "вход платный, такие каналы не беру", 365 * DAY)
+                        return
                     if not await self._can_join(now):
                         await self.store.update(
                             ch["id"], retry_at=int(await self.store.get("next_join", "0")) or now + HOUR)
                         return
                     await self._count_join(now)
-                    ent = (await self.client(ImportChatInviteRequest(ch["ref"][1:]))).chats[0]
-                    joined = 1
+                    chats = _join_chats(await self.client(ImportChatInviteRequest(ch["ref"][1:])))
+                    if not chats:
+                        await self._bad(ch, "канал просит проверку: подпишись на него с этого аккаунта сама")
+                        return
+                    ent, joined = chats[0], 1
             else:
                 ent = await self.client.get_entity(ch["ref"])
         except InviteRequestSentError:
@@ -385,7 +437,10 @@ class Watcher:
         except (InviteHashExpiredError, InviteHashInvalidError):
             await self._bad(ch, "ссылка-приглашение больше не работает", 365 * DAY)
             return
-        except (ValueError, UsernameInvalidError):
+        except (ValueError, UsernameInvalidError) as e:
+            if "unsuccessful" in str(e):  # Telethon исчерпал попытки: сбой связи, а не плохое имя
+                await self.store.update(ch["id"], retry_at=now + 300)
+                return
             await self._bad(ch, "такого канала нет, проверь имя")
             return
         except (ChannelPrivateError, ChannelInvalidError):
@@ -394,7 +449,7 @@ class Watcher:
         except ChannelsTooMuchError:
             await self._bad(ch, "аккаунт упёрся в лимит подписок Telegram")
             return
-        except (FloodWaitError, UnauthorizedError, AuthKeyError):
+        except (*FLOOD, *FATAL):
             raise
         except RPCError as e:
             await self._bad(ch, f"Telegram отказал: {type(e).__name__}", HOUR)
@@ -417,7 +472,7 @@ class Watcher:
         # сначала запоминаем канал, потом читаем: при обрыве найденное не потеряется
         await self.store.update(
             ch["id"], tg_id=ent.id, access_hash=ent.access_hash, title=ent.title,
-            username=getattr(ent, "username", None), status="live" if joined else "poll",
+            username=_username(ent), status="live" if joined else "poll",
             joined=joined, error=None, retry_at=0, polled_at=0,
         )
         self._ids.add(ent.id)
@@ -441,13 +496,16 @@ class Watcher:
     async def _join(self, ch: dict):
         await self._count_join(int(time.time()))
         try:
-            await self.client(JoinChannelRequest(self._peer(ch)))
+            chats = _join_chats(await self.client(JoinChannelRequest(self._peer(ch))))
+            if chats is None:
+                await self.store.update(ch["id"], retry_at=int(time.time()) + DAY)
+                return
         except UserAlreadyParticipantError:
             pass
         except InviteRequestSentError:
             await self.store.update(ch["id"], retry_at=int(time.time()) + DAY)
             return
-        except (FloodWaitError, UnauthorizedError, AuthKeyError):
+        except (*FLOOD, *FATAL):
             raise
         except RPCError as e:
             # подписаться не вышло, но читать опросом это не мешает
@@ -475,7 +533,7 @@ class Watcher:
         except (ChannelPrivateError, ChannelInvalidError):
             await self._bad(ch, "канал закрылся или заблокировал аккаунт")
             return
-        except (FloodWaitError, UnauthorizedError, AuthKeyError):
+        except (*FLOOD, *FATAL):
             await self.store.update(ch["id"], polled_at=ch["polled_at"])
             raise
         except RPCError as e:
@@ -522,7 +580,7 @@ class Watcher:
                 if ch["joined"] == 1 and self.ready and time.time() >= self._pause_until:
                     try:
                         await self.client(LeaveChannelRequest(self._peer(ch)))
-                    except FloodWaitError as e:
+                    except FLOOD as e:
                         await self._postpone("next_join", e.seconds)
                     except Exception:
                         log.exception("отписка от %s", ch["ref"])
@@ -550,9 +608,8 @@ class Watcher:
                         if msg is None:
                             gone.add((cid, m.msg_id))
                         else:
-                            text = (msg.message or "").strip()
-                            m.extra["line"] = text.split("\n", 1)[0][:90]
-            except FloodWaitError as e:
+                            m.extra["line"] = post_content(msg)[0].split("\n", 1)[0][:90]
+            except FLOOD as e:
                 await self._pause(e.seconds)
             except Exception:
                 log.exception("превью постов")
@@ -573,13 +630,13 @@ class Watcher:
             for ch in chans[:HISTORY_CHANNELS]:
                 try:
                     async for m in self.client.iter_messages(self._peer(ch), search=words, limit=10):
-                        terms, links = fingerprint(m.message or "", _post_urls(m))
+                        terms, links = fingerprint(*post_content(m))
                         if covers(q, terms, links):
-                            line = (m.message or "").strip().split("\n", 1)[0][:90]
+                            line = post_content(m)[0].split("\n", 1)[0][:90]
                             found.append(Match(ch["tg_id"], m.id, int(m.date.timestamp()),
                                                "topic", 1.0, {"line": line}))
                     done += 1
-                except FloodWaitError as e:
+                except FLOOD as e:
                     await self._pause(e.seconds)
                     break
                 except RPCError as e:

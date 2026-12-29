@@ -13,6 +13,8 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from telethon import errors, types  # noqa: E402
+from telethon.tl.types import messages as tl_messages  # noqa: E402
 from telethon.errors import (  # noqa: E402
     AuthKeyUnregisteredError,
     ChannelPrivateError,
@@ -115,8 +117,9 @@ def test_match():
 # ---------- поддельный Telegram ----------
 
 def msg(i, text, date=None, **kw):
-    return NS(**(dict(id=i, message=text, date=datetime.fromtimestamp(date or NOW, timezone.utc),
-                      action=None, entities=[], reply_markup=None, edit_date=None) | kw))
+    """Настоящий объект Telethon, чтобы имена полей проверялись вместе с библиотекой."""
+    return types.Message(id=i, peer_id=types.PeerChannel(1), message=text,
+                         date=datetime.fromtimestamp(date or NOW, timezone.utc), **kw)
 
 
 class Fake:
@@ -125,6 +128,7 @@ class Fake:
     def __init__(self, channels, me=777):
         self.world, self.me, self.calls, self.fail = channels, me, [], {}
         self.handlers, self.connected, self.authorized, self.joined = [], False, True, set()
+        self.webview, self.price = False, None
         self.session = NS(save=lambda: "SECRET-SESSION")
 
     def _hit(self, name, *a):
@@ -164,8 +168,10 @@ class Fake:
 
     def _ent(self, name):
         cid = self.world[name][0]
-        return NS(id=cid, access_hash=cid * 7, title=name.title(), username=name,
-                  broadcast=not name.startswith("chat"), left=cid not in self.joined)
+        return types.Channel(
+            id=cid, access_hash=cid * 7, title=name.title(), photo=types.ChatPhotoEmpty(),
+            username=None if name == "closed" else name, date=datetime.now(timezone.utc),
+            broadcast=not name.startswith("chat"), left=cid not in self.joined)
 
     async def get_entity(self, name):
         self._hit("resolve", name)
@@ -193,17 +199,26 @@ class Fake:
         name = type(req).__name__
         self._hit(name)
         if name == "JoinChannelRequest":
+            if self.webview:
+                return tl_messages.ChatInviteJoinResultWebView(bot_id=1, query_id=2, users=[])
             self.joined.add(req.channel.channel_id)
+            return self._joined([])
         if name == "CheckChatInviteRequest":
-            return NS(broadcast=True, megagroup=False)
+            return types.ChatInvite(title="Closed", photo=types.PhotoEmpty(0), participants_count=5,
+                                    color=0, channel=True, broadcast=True, subscription_pricing=self.price)
         if name == "ImportChatInviteRequest":
             self.joined.add(self.world["closed"][0])
-            return NS(chats=[NS(**(vars(self._ent("closed")) | {"username": None}))])
+            return self._joined([self._ent("closed")])
+
+    @staticmethod
+    def _joined(chats):
+        return tl_messages.ChatInviteJoinResultOk(updates=types.Updates(
+            updates=[], users=[], chats=chats, date=datetime.now(timezone.utc), seq=0))
 
     async def push(self, cid, m, kind="NewMessage"):
         for fn, name in self.handlers:
             if name == kind:
-                await fn(NS(chat_id=int(f"-100{cid}"), message=m, deleted_ids=[getattr(m, "id", m)]))
+                await fn(NS(chat_id=-(10**12 + cid), message=m, deleted_ids=[getattr(m, "id", m)]))
 
 
 def world():
@@ -389,6 +404,59 @@ def test_limits_and_failures():
         w._factory = lambda s: Fake(world(), me=778)
         await login(w)
         assert {c["status"] for c in await w.store.channels()} == {"new"}
+        await db.close()
+    run(go)
+
+
+def test_odd_answers():
+    async def go(d):
+        tg = Fake(world())
+        db, w, said = await setup(d, tg)
+        await login(w)
+        # платный канал: не вступаем
+        tg.price = types.StarsSubscriptionPricing(period=1, amount=100)
+        await w.add("https://t.me/+AbCdEf12345")
+        await w.step()
+        assert ("ImportChatInviteRequest",) not in tg.calls and "платный" in said[-1]
+        # канал с проверкой: подписки нет, но читаем опросом
+        tg.webview = True
+        await w.add("retro")
+        await drain(w)
+        assert (await w.store.find("retro"))["status"] == "poll" and (await w.status())["n"] == 1
+        # сбой связи не превращается в «такого канала нет»
+        tg.fail["resolve"] = [ValueError("Request was unsuccessful 5 time(s)")]
+        n = len(said)
+        await w.add("forklog")
+        await w.step()
+        assert (await w.store.find("forklog"))["status"] == "new" and len(said) == n
+        # скрытые ссылки и кнопки, служебные сообщения
+        kb = types.ReplyInlineMarkup([types.KeyboardInlineButtonRow([
+            types.KeyboardInlineButton("Открыть", types.InlineButtonTypeUrl("https://btn.example/a"))])])
+        old_kb = NS(rows=[NS(buttons=[NS(url="https://old.example/c")])])  # Telethon до смены кнопок
+        assert watch_mod.post_content(msg(1, "x", reply_markup=old_kb))[1] == ["https://old.example/c"]
+        await tg.push(12, msg(50, "Тык", reply_markup=kb, entities=[types.MessageEntityTextUrl(0, 3, "https://hid.example/b")]))
+        await tg.push(12, types.MessageService(id=51, peer_id=types.PeerChannel(12), date=datetime.now(timezone.utc),
+                                               action=types.MessageActionPinMessage()))
+        for u in ("https://btn.example/a", "hid.example/b"):
+            assert [m.msg_id for m in await w.who(Query.parse(u))] == [50]
+        assert (await w.status())["n"] == 2
+        # «богатый» пост: текст лежит блоками, обычное поле пустое
+        line = types.TextConcat([types.TextPlain("Проект Infer"), types.TextBold(types.TextPlain("aft")),
+                                 types.TextUrl(types.TextPlain(" тут"), "https://rich.example/z", 0)])
+        rich = types.RichMessage(blocks=[types.PageBlockParagraph(line), types.PageBlockList(
+            [types.PageListItemText(types.TextPlain("раздаёт гранты"))])], photos=[], documents=[])
+        await tg.push(12, msg(60, "", rich_message=rich))
+        for query in ("inferaft гранты", "https://rich.example/z"):
+            assert 60 in [m.msg_id for m in await w.who(Query.parse(query))], query
+        # канал с несколькими именами
+        assert watch_mod._username(NS(username=None, usernames=[types.Username("a1"), types.Username("b2", active=True)])) == "b2"
+        # другие виды лимита и заморозка
+        await db.conn.execute("UPDATE watch_channels SET polled_at=0")
+        tg.fail["read"] = [errors.FloodPremiumWaitError(None, 100)]
+        assert await w.step() == "pause"
+        w._pause_until = 0
+        tg.fail["read"] = [errors.FrozenMethodInvalidError(None)]
+        assert await w.step() == "lost" and "заморозил" in said[-1]
         await db.close()
     run(go)
 
